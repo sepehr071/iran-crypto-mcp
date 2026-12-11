@@ -15,7 +15,7 @@ from typing import Annotated, Any, Literal
 from mcp.server.mcpserver.exceptions import ToolError
 from pydantic import Field
 
-from .exchanges import EXCHANGES, NAMES_FA, Exchange
+from .exchanges import EXCHANGES, NAMES_FA, Exchange, _positive_price
 from .http import ApiError
 from .registry import tool
 
@@ -81,7 +81,7 @@ async def _ticker(ex: Exchange, coin: str, quote: str) -> dict:
 def _view(ex: Exchange, quote: str, row: dict) -> dict:
     """Common reply fields of a ticker row, with the unit in the names."""
     u = _unit(quote)
-    last, bid, ask = row["last"], row["bid"], row["ask"]
+    last, bid, ask = (_positive_price(row[key]) for key in ("last", "bid", "ask"))
     basis = "last"
     if last is None and bid is not None and ask is not None:
         last, basis = (bid + ask) / 2, "mid"
@@ -471,7 +471,8 @@ async def ic_arbitrage(
             v = _view(ex, quote, row)
             buy, bb = _leg(v, u, "buy")
             sell, sb = _leg(v, u, "sell")
-            legs.setdefault(coin, []).append((ex_id, buy, bb, sell, sb))
+            if buy is not None or sell is not None:
+                legs.setdefault(coin, []).append((ex_id, buy, bb, sell, sb))
     found = []
     for coin, rows in legs.items():
         if executable_only:

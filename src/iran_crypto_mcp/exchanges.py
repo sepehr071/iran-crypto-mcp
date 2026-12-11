@@ -32,7 +32,7 @@ OMP = "https://api.ompfinex.com"
 EXIR = "https://api.exir.io/v2"
 ABAN = "https://api.abantether.ir/api/v2/manager"
 OKEX = "https://azapi.ok-ex.io/api/v1/asset/otc"
-TETHERLAND = "https://service.tetherland.com/api/v5"
+TETHERLAND = "https://service.tetherland.ir/api/v5"
 BIT24_PRO = "https://pro.bit24.cash/api/v3"
 BIT24_OTC = "https://api.bit24.cash/api/v3"
 WALLEX_V2 = "https://api.wallex.ir/v2"
@@ -104,6 +104,11 @@ def _f(v: Any) -> float | None:
         return float(v) if v is not None and v != "" else None
     except (TypeError, ValueError):
         return None
+
+
+def _positive_price(v: Any) -> float | None:
+    price = _f(v)
+    return price if price is not None and 0 < price < float("inf") else None
 
 
 def _iso(epoch_s: float) -> str:
@@ -511,17 +516,18 @@ async def _bit24_tickers(quote: str) -> dict:
         if m["quote_coin"]["symbol"] == quote:
             s = m.get("market_24h_information") or {}
             out[m["base_coin"]["symbol"].upper()] = _row(
-                s.get("last_price") or m.get("each_price"),
+                _positive_price(s.get("last_price")) or _positive_price(m.get("each_price")),
                 high=s.get("max_price"),
                 low=s.get("min_price"),
                 change_pct=s.get("change_percent"),
                 volume_quote=s.get("quote_volume"),
             )
-    if quote == "IRT" and "USDT" not in out:  # pro has no USDT/IRT market; the instant-buy feed prices it
+    if quote == "IRT" and out.get("USDT", {}).get("last") is None:  # the Pro listing can report zero
         try:
             for c in (await fetch(f"{BIT24_OTC}/mega-menu-coins"))["data"]["coins"]:
-                if c["symbol"] == "USDT":
-                    out["USDT"] = _row(c["price_irt"], change_pct=c.get("change"))
+                if c["symbol"] == "USDT" and (price := _positive_price(c.get("price_irt"))) is not None:
+                    out["USDT"] = _row(price, change_pct=c.get("change"))
+                    break
         except ApiError:
             pass
     return out
@@ -1051,7 +1057,7 @@ async def _tetherland_fees() -> dict:
         0.45,
         0.45,
         "Bronze level, Tetherland market; the USDT/IRT easy swap is 1.7% built into the price, crypto/crypto is free. "
-        f"Trade fee {_hardcoded('tetherland.com/fee')}.",
+        f"Trade fee {_hardcoded('tetherland.ir/fee/')}.",
         coins,
     )
 
@@ -1147,7 +1153,7 @@ EXCHANGES = {
         ),
         Exchange("kifpool", "Kifpool", "kifpool.me", False, _kifpool_tickers, fees=_kifpool_fees),
         Exchange("okex", "OK-EX", "ok-ex.io", False, _okex_tickers, fees=_okex_fees),
-        Exchange("tetherland", "Tetherland", "tetherland.com", False, _tetherland_tickers, fees=_tetherland_fees),
+        Exchange("tetherland", "Tetherland", "tetherland.ir", False, _tetherland_tickers, fees=_tetherland_fees),
         Exchange(
             "bit24",
             "Bit24",
