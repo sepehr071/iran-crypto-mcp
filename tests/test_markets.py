@@ -105,6 +105,16 @@ async def test_compare_price_tolerates_one_exchange_down(client, up):
     assert 100_000 < r["prices"][0]["price_toman"] < 1_000_000
 
 
+async def test_zero_quotes_are_excluded_from_comparison_and_overview(client, up):
+    up["/market/stats"]["stats"]["usdt-rls"].update(latest="0", bestBuy="0", bestSell="0")
+    comparison = (await client.call_tool("ic_compare_price", {"coin": "USDT"})).structured_content
+    assert "has no price" in comparison["errors"]["nobitex"]
+    assert comparison["prices"] and all(p["price_toman"] > 0 for p in comparison["prices"])
+    overview = (await client.call_tool("ic_market_overview", {"coins": ["USDT"]})).structured_content
+    summary = overview["coins"][0]
+    assert summary["cheapest"]["price_toman"] > 0 and summary["exchanges"] == len(comparison["prices"])
+
+
 async def test_compare_price_survives_an_exchange_raising_a_plain_exception(client, up, monkeypatch):
     from iran_crypto_mcp import markets
 
@@ -247,6 +257,7 @@ async def test_each_site_gets_its_own_frontend_headers(client, up):
     assert "referer" not in sent["azapi.ok-ex.io"] and sent["azapi.ok-ex.io"]["origin"] == "https://ok-ex.io"
     assert sent["kifpool.me"]["sec-fetch-site"] == "same-origin" and "origin" in sent["kifpool.me"]  # POST
     assert sent["pro.bit24.cash"]["origin"] == "https://bit24.cash"
+    assert sent["service.tetherland.ir"]["origin"] == "https://app.tetherland.ir"
     assert sent["api.ompfinex.com"]["origin"] == "https://my.ompfinex.com"
     assert sent["apiv2.nobitex.ir"]["accept-language"] == http.EN
     assert (
@@ -310,9 +321,27 @@ async def test_kifpool_changed_feed_is_a_clear_error(client, up):
     assert result.is_error and "changed its price feed" in result.content[0].text
 
 
-async def test_bit24_usdt_rate_comes_from_the_instant_feed(client, up):
-    r = (await client.call_tool("ic_get_ticker", {"exchange": "bit24", "coin": "USDT"})).structured_content
-    assert 100_000 < r["price_toman"] < 1_000_000
+@pytest.mark.parametrize(
+    ("listed_price", "otc_price", "expected"),
+    [(None, "269920", 269920), ("0.0000", "269920", 269920), ("270000", "269920", 270000), ("0", "0", None)],
+)
+async def test_bit24_usdt_rate_uses_instant_feed_when_pro_has_no_price(client, up, listed_price, otc_price, expected):
+    if listed_price is not None:
+        up["/api/v3/markets"]["data"]["results"].append(
+            {
+                "base_coin": {"symbol": "USDT"},
+                "quote_coin": {"symbol": "IRT"},
+                "each_price": listed_price,
+                "market_24h_information": {"last_price": "0", "max_price": "0"},
+            }
+        )
+    up["/api/v3/mega-menu-coins"]["data"]["coins"][0]["price_irt"] = otc_price
+    r = await client.call_tool("ic_get_ticker", {"exchange": "bit24", "coin": "USDT"})
+    assert any(c.url.path == "/api/v3/mega-menu-coins" for c in up.calls) == (expected != 270000)
+    if expected is None:
+        assert r.is_error and "no price" in r.content[0].text
+    else:
+        assert r.structured_content["price_toman"] == expected
 
 
 def test_walk_fills_across_levels():
